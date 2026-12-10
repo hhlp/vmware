@@ -10,6 +10,18 @@ The format is based on **Keep a Changelog**, and this project follows **Semantic
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Security
+
+---
+
+## [1.0.2] - 2026-12-10
+
+### Added
+
 - push only with tag
 - install perfecto
 - validate .spec with rpmlint
@@ -24,6 +36,8 @@ The format is based on **Keep a Changelog**, and this project follows **Semantic
 - CHANGELOG.md
 
 ### Security
+
+
 
 ---
 
@@ -137,6 +151,7 @@ The format is based on **Keep a Changelog**, and this project follows **Semantic
 - Alternative privileged kernel-module sources are never automatically downloaded or installed.
 - Existing administrator-created systemd service files are not overwritten automatically.
 
-[Unreleased]: https://github.com/hhlp/vmware/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/hhlp/vmware/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/hhlp/vmware/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/hhlp/vmware/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/hhlp/vmware/releases/tag/v1.0.0
