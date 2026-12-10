@@ -8,7 +8,7 @@ name: RPM Build
     tags:
       - "v*.*.*"
     paths:
-      - "vmware.sh"
+      - "vmwmanager.sh"
       - "vmware.spec"
       - "CHANGELOG.md"
       - ".github/workflows/rpm-build.yml"
@@ -19,7 +19,7 @@ name: RPM Build
     branches:
       - main
     paths:
-      - "vmware.sh"
+      - "vmwmanager.sh"
       - "vmware.spec"
       - "CHANGELOG.md"
       - ".github/workflows/rpm-build.yml"
@@ -262,14 +262,14 @@ jobs:
           )"
 
           if ! rpm -qlp "$RPM_FILE" |
-              grep -Fxq '/usr/bin/vmware'
+              grep -Fxq '/usr/bin/vmwmanager'
           then
-              echo "::error::RPM does not contain /usr/bin/vmware"
+              echo "::error::RPM does not contain /usr/bin/vmwmanager"
               exit 1
           fi
 
           echo "Verified:"
-          echo "/usr/bin/vmware"
+          echo "/usr/bin/vmwmanager"
 
       - name: Verify documentation
         run: |
