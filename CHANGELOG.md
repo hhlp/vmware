@@ -10,9 +10,18 @@ The format is based on **Keep a Changelog**, and this project follows **Semantic
 
 ### Added
 
+- push only with tag
+- install perfecto
+- validate .spec with rpmlint
+
 ### Changed
 
+- standardize names, github workflows
+
 ### Fixed
+
+- remove message from rpmlint, mention macros in %changelog
+- CHANGELOG.md
 
 ### Security
 
@@ -32,8 +41,6 @@ The format is based on **Keep a Changelog**, and this project follows **Semantic
 ### Fixed
 
 ### Security
-
-
 
 ---
 

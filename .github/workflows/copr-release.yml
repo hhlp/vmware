@@ -1,14 +1,17 @@
-name: COPR Build
+---
+name: COPR Release
 
-on:
-  push:
-    tags:
-      - "v*.*.*"
+"on":
+  workflow_run:
+    workflows:
+      - "RPM Build"
+    types:
+      - completed
 
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (for example: v1.0.0)"
+        description: "Release tag to build (for example: v1.0.3)"
         required: true
         type: string
 
@@ -16,12 +19,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: copr-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  group: >-
+    copr-release-${{ github.event_name == 'workflow_dispatch' &&
+    inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
-  copr-build:
-    name: Build in COPR
+  copr:
+    name: Build Fedora COPR
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        startsWith(github.event.workflow_run.head_branch, 'v')
+      )
     runs-on: ubuntu-latest
 
     container:
@@ -47,7 +58,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
               TAG="$MANUAL_TAG"
           else
-              TAG="$GITHUB_REF_NAME"
+              TAG="${{ github.event.workflow_run.head_branch }}"
           fi
 
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -59,11 +70,22 @@ jobs:
 
           printf 'Release tag: %s\n' "$TAG"
 
-      - name: Check out release tag
+      - name: Check out validated release
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: >-
+            ${{ github.event_name == 'workflow_dispatch' &&
+            inputs.tag || github.event.workflow_run.head_sha }}
+
+      - name: Configure Git safe directory
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          git config --global \
+              --add safe.directory \
+              "$GITHUB_WORKSPACE"
 
       - name: Validate tag against spec
         shell: bash
@@ -87,12 +109,36 @@ jobs:
           fi
 
           if [[ "$VERSION" != "$SPEC_VERSION" ]]; then
-              echo "::error::Tag version ($VERSION) does not match vmware.spec ($SPEC_VERSION)"
+              echo "::error::Tag version ($VERSION)" \
+                  "does not match spec version ($SPEC_VERSION)"
               exit 1
           fi
 
           printf 'Tag version : %s\n' "$VERSION"
           printf 'SPEC version: %s\n' "$SPEC_VERSION"
+
+      - name: Verify tag points to checked out commit
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          TAG_COMMIT="$(
+              git rev-list \
+                  -n 1 \
+                  "$TAG"
+          )"
+
+          HEAD_COMMIT="$(
+              git rev-parse HEAD
+          )"
+
+          if [[ "$TAG_COMMIT" != "$HEAD_COMMIT" ]]; then
+              echo "::error::Tag $TAG does not point to checked out commit"
+              exit 1
+          fi
+
+          printf 'Tag commit : %s\n' "$TAG_COMMIT"
+          printf 'HEAD commit: %s\n' "$HEAD_COMMIT"
 
       - name: Configure COPR authentication
         shell: bash
@@ -120,7 +166,7 @@ jobs:
 
           copr-cli whoami
 
-      - name: Trigger COPR package build
+      - name: Trigger COPR release build
         shell: bash
         run: |
           set -Eeuo pipefail

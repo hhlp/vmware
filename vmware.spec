@@ -67,6 +67,10 @@ if [ "$1" -eq 0 ]; then
     fi
 fi
 
+%check
+# Performs a syntax-only dry run (-n) to ensure your Zsh script has no typos
+bash -n %{buildroot}%{_bindir}/vmwmanager
+
 %files
 %license LICENSE
 

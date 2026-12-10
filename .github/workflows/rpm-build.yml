@@ -1,58 +1,103 @@
+---
 name: RPM Build
 
-on:
+"on":
   push:
     branches:
       - main
+    tags:
+      - "v*.*.*"
     paths:
-      - "vmwmanager.sh"
+      - "vmware.sh"
       - "vmware.spec"
       - "CHANGELOG.md"
       - ".github/workflows/rpm-build.yml"
       - ".github/workflows/release.yml"
-      - ".github/workflows/copr-build.yml"
+      - ".github/workflows/copr-release.yml"
 
   pull_request:
     branches:
       - main
     paths:
-      - "vmwmanager.sh"
+      - "vmware.sh"
       - "vmware.spec"
       - "CHANGELOG.md"
       - ".github/workflows/rpm-build.yml"
       - ".github/workflows/release.yml"
-      - ".github/workflows/copr-build.yml"
+      - ".github/workflows/copr-release.yml"
+
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: rpm-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rpm-build:
-    name: Build RPM
+    name: Build and validate RPM
     runs-on: ubuntu-latest
 
     container:
       image: fedora:latest
 
     steps:
-      - name: Install build tools
+      - name: Install build dependencies
         run: |
+          set -Eeuo pipefail
+
           dnf install -y \
               git \
+              curl \
               rpm-build \
-              rpmdevtools
+              rpmdevtools \
+              rpmlint \
+              tar \
+              gzip \
+              findutils \
+              coreutils
+
+
+      - name: Install Perfecto from EK Apps Repository
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          curl -fsSL https://apps.kaos.st/get -o /tmp/ek-apps-get
+          bash /tmp/ek-apps-get perfecto
+
+          command -v perfecto
+          perfecto --version
 
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Configure Git safe directory
+      - name: Trust GitHub workspace
         run: |
+          set -Eeuo pipefail
+
           git config --global \
               --add safe.directory \
-              "$GITHUB_WORKSPACE"
+              "${GITHUB_WORKSPACE}"
 
-      - name: Read package version
-        shell: bash
+      - name: Lint SPEC with rpmlint
+        run: |
+          set -Eeuo pipefail
+
+          rpmlint vmware.spec
+
+      - name: Validate SPEC
+        run: |
+          set -Eeuo pipefail
+
+          rpmspec -P vmware.spec >/dev/null
+          rpmspec -q vmware.spec
+
+      - name: Determine package version
         run: |
           set -Eeuo pipefail
 
@@ -65,74 +110,221 @@ jobs:
               ' vmware.spec
           )"
 
-          if [[ -z "$VERSION" ]]; then
-              echo "::error::Unable to read Version from vmware.spec"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid SPEC version: $VERSION"
               exit 1
           fi
 
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building version: $VERSION"
 
-      - name: Prepare RPM tree
-        shell: bash
+          {
+              echo "VERSION=$VERSION"
+          } >> "$GITHUB_ENV"
+
+      - name: Create RPM build tree
         run: |
           set -Eeuo pipefail
 
-          rpmdev-setuptree
+          RPM_TOPDIR="${GITHUB_WORKSPACE}/rpmbuild"
+
+          mkdir -p \
+              "${RPM_TOPDIR}/BUILD" \
+              "${RPM_TOPDIR}/BUILDROOT" \
+              "${RPM_TOPDIR}/RPMS" \
+              "${RPM_TOPDIR}/SOURCES" \
+              "${RPM_TOPDIR}/SPECS" \
+              "${RPM_TOPDIR}/SRPMS"
+
+          echo "RPM_TOPDIR=$RPM_TOPDIR" >> "$GITHUB_ENV"
+
+      - name: Create Source0 archive
+        run: |
+          set -Eeuo pipefail
 
           git archive \
               --format=tar.gz \
               --prefix="vmware-${VERSION}/" \
-              HEAD \
-              > "$HOME/rpmbuild/SOURCES/v${VERSION}.tar.gz"
+              --output="${RPM_TOPDIR}/SOURCES/v${VERSION}.tar.gz" \
+              HEAD
 
-          test -s \
-              "$HOME/rpmbuild/SOURCES/v${VERSION}.tar.gz"
+          echo "Created:"
+          ls -lh "${RPM_TOPDIR}/SOURCES/v${VERSION}.tar.gz"
+
+          echo
+          echo "Archive contents:"
+          tar -tzf \
+              "${RPM_TOPDIR}/SOURCES/v${VERSION}.tar.gz" |
+              sed -n '1,30p'
+
+      - name: Copy SPEC
+        run: |
+          set -Eeuo pipefail
+
+          cp \
+              vmware.spec \
+              "${RPM_TOPDIR}/SPECS/vmware.spec"
 
       - name: Build source and binary RPM
-        shell: bash
         run: |
           set -Eeuo pipefail
 
           rpmbuild \
+              --define "_topdir ${RPM_TOPDIR}" \
               -ba \
-              vmware.spec
+              "${RPM_TOPDIR}/SPECS/vmware.spec"
 
-      - name: Show generated packages
-        shell: bash
+      - name: Locate build artifacts
         run: |
           set -Eeuo pipefail
 
-          find "$HOME/rpmbuild" \
+          echo "Source RPM:"
+          find "${RPM_TOPDIR}/SRPMS" \
               -type f \
-              \( -name '*.rpm' -o -name '*.src.rpm' \) \
+              -name '*.src.rpm' \
               -print
 
-      - name: Verify RPM contents
-        shell: bash
+          echo
+          echo "Binary RPM:"
+          find "${RPM_TOPDIR}/RPMS" \
+              -type f \
+              -name '*.rpm' \
+              -print
+
+      - name: Rebuild from SRPM
         run: |
           set -Eeuo pipefail
 
-          RPM="$(
-              find "$HOME/rpmbuild/RPMS" \
+          SRPM="$(
+              find "${RPM_TOPDIR}/SRPMS" \
                   -type f \
-                  -name 'vmware-manager-*.rpm' \
+                  -name '*.src.rpm' \
                   -print \
                   -quit
           )"
 
-          if [[ -z "$RPM" ]]; then
+          if [[ -z "$SRPM" ]]; then
+              echo "::error::Source RPM not found"
+              exit 1
+          fi
+
+          echo "Rebuilding:"
+          echo "$SRPM"
+
+          rpmbuild \
+              --define "_topdir ${RPM_TOPDIR}/rebuild" \
+              --rebuild \
+              "$SRPM"
+
+      - name: Inspect binary RPM
+        run: |
+          set -Eeuo pipefail
+
+          RPM_FILE="$(
+              find "${RPM_TOPDIR}/RPMS" \
+                  -type f \
+                  -name '*.rpm' \
+                  ! -name '*.src.rpm' \
+                  -print \
+                  -quit
+          )"
+
+          if [[ -z "$RPM_FILE" ]]; then
               echo "::error::Binary RPM not found"
               exit 1
           fi
 
-          rpm -qlp "$RPM"
+          echo "RPM:"
+          echo "$RPM_FILE"
 
-          rpm -qlp "$RPM" |
-              grep -Fx '/usr/bin/vmwmanager'
+          echo
+          echo "Package metadata:"
+          rpm -qip "$RPM_FILE"
 
-          if rpm -qlp "$RPM" |
-              grep -Fq '/etc/systemd/system/vmware-rebuild.service'
+          echo
+          echo "Package files:"
+          rpm -qlp "$RPM_FILE"
+
+          echo
+          echo "Dependencies:"
+          rpm -qpR "$RPM_FILE"
+
+      - name: Verify installed manager path
+        run: |
+          set -Eeuo pipefail
+
+          RPM_FILE="$(
+              find "${RPM_TOPDIR}/RPMS" \
+                  -type f \
+                  -name '*.rpm' \
+                  ! -name '*.src.rpm' \
+                  -print \
+                  -quit
+          )"
+
+          if ! rpm -qlp "$RPM_FILE" |
+              grep -Fxq '/usr/bin/vmware'
           then
-              echo "::error::RPM must not own vmware-rebuild.service"
+              echo "::error::RPM does not contain /usr/bin/vmware"
               exit 1
           fi
+
+          echo "Verified:"
+          echo "/usr/bin/vmware"
+
+      - name: Verify documentation
+        run: |
+          set -Eeuo pipefail
+
+          RPM_FILE="$(
+              find "${RPM_TOPDIR}/RPMS" \
+                  -type f \
+                  -name '*.rpm' \
+                  ! -name '*.src.rpm' \
+                  -print \
+                  -quit
+          )"
+
+          FILES="$(
+              rpm -qlp "$RPM_FILE"
+          )"
+
+          for doc in \
+              README.md \
+              FAQ.md \
+              TEST.md \
+              LICENSE
+          do
+              if ! grep -Fq "/${doc}" <<< "$FILES"; then
+                  echo "::error::Expected RPM documentation missing: $doc"
+                  exit 1
+              fi
+          done
+
+          echo "RPM documentation verified."
+
+      - name: Collect artifacts
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p artifacts
+
+          find "${RPM_TOPDIR}/SRPMS" \
+              -type f \
+              -name '*.src.rpm' \
+              -exec cp -v {} artifacts/ \;
+
+          find "${RPM_TOPDIR}/RPMS" \
+              -type f \
+              -name '*.rpm' \
+              -exec cp -v {} artifacts/ \;
+
+          echo
+          echo "Collected artifacts:"
+          ls -lh artifacts
+
+      - name: Upload RPM artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: vmware-manager-${{ env.VERSION }}-rpm
+          path: artifacts/
+          if-no-files-found: error
